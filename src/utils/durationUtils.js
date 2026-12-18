@@ -19,6 +19,8 @@ export function calculateLiveDuration(signInTime, now = new Date()) {
 // Get the "effective" minutes for a session-like record (handles active + holiday entries)
 export function getEffectiveMinutes(session, now = new Date()) {
   if (session.isHoliday) return session.durationMinutes || 0;
+  // Not signed out before the 11:59 PM cut-off → the department counts it as 0.
+  if (session.autoReset || session.voided) return 0;
   if (session.signOutTime) {
     // durationMinutes may not have been stored (e.g. older sessions, or a
     // sign-out/manual entry that only saved signIn/signOutTime) — fall back

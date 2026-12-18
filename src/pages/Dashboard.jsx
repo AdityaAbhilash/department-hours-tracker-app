@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Sun, CalendarDays, CalendarRange, Flame, TrendingUp, Timer, CalendarCheck2, LogIn, PartyPopper, ClipboardList, Sparkles } from 'lucide-react';
-import { getTodayData, getWeekData, getMonthData, getInsights } from '../store/computations';
-import { addSession, updateSession, getActiveSession, getAllDeadlines, getOpenCaptureCount, addHoliday } from '../store/db';
+import { Sun, CalendarDays, CalendarRange, Flame, TrendingUp, Timer, CalendarCheck2, LogIn, PartyPopper, ClipboardList, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react';
+import { getTodayData, getWeekData, getMonthData, getInsights, getMonthlyTotals } from '../store/computations';
+import { addSession, updateSession, getActiveSession, getAllDeadlines, getOpenCaptureCount, addHoliday, getCutoffForDate } from '../store/db';
+import { syncSignOutReminders } from '../utils/notifications';
 import { calculateDuration } from '../utils/durationUtils';
 import { useSettings } from '../hooks/useSettings';
 import StatCard from '../components/StatCard';
@@ -13,7 +14,7 @@ import SessionTimeline from '../components/SessionTimeline';
 import LiveTimer from '../components/LiveTimer';
 import StatusBadge from '../components/StatusBadge';
 import HolidayModal from '../components/HolidayModal';
-import { formatDuration, greetingForTime } from '../utils/formatters';
+import { formatDuration, greetingForTime, formatMonthLabel } from '../utils/formatters';
 
 export default function Dashboard() {
   const { settings } = useSettings();
@@ -26,28 +27,48 @@ export default function Dashboard() {
   const [deadlines, setDeadlines] = useState(getAllDeadlines());
   const [captureCount, setCaptureCount] = useState(getOpenCaptureCount());
 
+  // Monthly Status card: which month is shown (0 = this month, -1 = last month, ...)
+  const [statusMonthOffset, setStatusMonthOffset] = useState(0);
+  const [statusMonth, setStatusMonth] = useState(getMonthData(0));
+  // Hours chart: 'weeks' (weeks of one month) or 'months' (every month's total)
+  const [chartMode, setChartMode] = useState('weeks');
+  const [chartMonthOffset, setChartMonthOffset] = useState(0);
+  const [chartMonth, setChartMonth] = useState(getMonthData(0));
+  const [monthlyTotals, setMonthlyTotals] = useState([]);
+
   const refreshAll = useCallback(() => {
     setToday(getTodayData());
     setWeek(getWeekData(weekOffset));
     setMonth(getMonthData(0));
+    setStatusMonth(getMonthData(statusMonthOffset));
+    setChartMonth(getMonthData(chartMonthOffset));
+    setMonthlyTotals(getMonthlyTotals());
     setInsights(getInsights());
     setDeadlines(getAllDeadlines());
     setCaptureCount(getOpenCaptureCount());
-  }, [weekOffset]);
+  }, [weekOffset, statusMonthOffset, chartMonthOffset]);
 
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
 
-  // Live-refresh the "today" total every 30s while a session is active, so cards stay current
+  // Live-refresh every 30s while a session is active, so cards stay current.
+  // This is also what notices the 11:59 PM cut-off passing while the app is
+  // open (the data layer resets the session on read).
   useEffect(() => {
     if (!today.isCurrentlyIn) return undefined;
-    const interval = setInterval(() => {
-      setToday(getTodayData());
-      setWeek(getWeekData(weekOffset));
-    }, 30000);
+    const interval = setInterval(refreshAll, 30000);
     return () => clearInterval(interval);
-  }, [today.isCurrentlyIn, weekOffset]);
+  }, [today.isCurrentlyIn, refreshAll]);
+
+  // Coming back to the app (it stays mounted in the background) → refresh.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refreshAll();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [refreshAll]);
 
   const handleSignIn = () => {
     const now = new Date();
@@ -58,6 +79,7 @@ export default function Dashboard() {
       notes: '',
       isHoliday: false
     });
+    syncSignOutReminders(); // schedule the "sign out before 11:59 PM" notifications
     refreshAll();
   };
 
@@ -69,6 +91,7 @@ export default function Dashboard() {
       signOutTime,
       durationMinutes: calculateDuration(active.signInTime, signOutTime)
     });
+    syncSignOutReminders(); // no longer signed in → cancels the reminders
     refreshAll();
   };
 
@@ -92,7 +115,14 @@ export default function Dashboard() {
         </button>
       </div>
 
-      {today.isCurrentlyIn && today.activeSession && <LiveTimer signInTime={today.activeSession.signInTime} onSignOut={handleSignOut} />}
+      {today.isCurrentlyIn && today.activeSession && (
+        <LiveTimer
+          signInTime={today.activeSession.signInTime}
+          onSignOut={handleSignOut}
+          cutoffAt={settings.midnightResetEnabled !== false ? getCutoffForDate(today.date, settings) : null}
+          warnMinutes={Math.max(...(settings.signOutReminders?.length ? settings.signOutReminders : [60]))}
+        />
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
         <StatCard icon={Sun} label="Today" value={formatDuration(today.totalMinutes)} accent="brand" />
@@ -137,7 +167,14 @@ export default function Dashboard() {
 
       <WeeklyChart data={week} offset={weekOffset} onOffsetChange={setWeekOffset} />
 
-      <MonthlyWeeksChart monthData={month} />
+      <MonthlyWeeksChart
+        monthData={chartMonth}
+        offset={chartMonthOffset}
+        onOffsetChange={(o) => setChartMonthOffset(Math.min(o, 0))}
+        mode={chartMode}
+        onModeChange={setChartMode}
+        monthlyTotals={monthlyTotals}
+      />
 
       <div className="grid md:grid-cols-2 gap-6">
         <ProgressCard
@@ -154,12 +191,35 @@ export default function Dashboard() {
 
       <ProgressCard
         title="Monthly Status"
-        completedMinutes={month.totalMinutes}
-        targetHours={month.targetHours}
-        percentage={month.percentage}
-        status={month.totalMinutes >= month.targetHours * 60 ? 'completed' : 'on-track'}
-        requiredDailyMinutes={month.requiredDailyMinutes}
-        remainingDays={month.remainingDays}
+        completedMinutes={statusMonth.totalMinutes}
+        targetHours={statusMonth.targetHours}
+        percentage={statusMonth.percentage}
+        status={statusMonth.status}
+        requiredDailyMinutes={statusMonth.requiredDailyMinutes}
+        remainingDays={statusMonth.remainingDays}
+        nav={
+          <div className="flex items-center justify-between rounded-xl bg-gray-50 dark:bg-gray-800/60 px-1 py-1">
+            <button onClick={() => setStatusMonthOffset((o) => o - 1)} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors" aria-label="Previous month">
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <div className="text-center">
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-200">{formatMonthLabel(statusMonth.monthStart)}</span>
+              {statusMonthOffset !== 0 && (
+                <button onClick={() => setStatusMonthOffset(0)} className="block mx-auto text-xs text-brand-600 dark:text-brand-400 font-medium hover:underline">
+                  Back to this month
+                </button>
+              )}
+            </div>
+            <button
+              onClick={() => setStatusMonthOffset((o) => Math.min(o + 1, 0))}
+              disabled={statusMonthOffset >= 0}
+              className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
+              aria-label="Next month"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        }
       />
 
       {insights.hasData && (

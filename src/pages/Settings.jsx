@@ -1,10 +1,45 @@
 import { useState, useRef, useEffect } from 'react';
-import { Sun, Moon, Check, Download, Upload, Trash2, BellRing } from 'lucide-react';
+import { Sun, Moon, Check, Download, Upload, Trash2, BellRing, FolderOpen, Save, AlarmClock, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { useSettings } from '../hooks/useSettings';
 import { useTheme } from '../hooks/useTheme';
 import { exportAllData, importAllData, clearAllData } from '../store/db';
-import { checkExactAlarmStatus, resyncAllReminders } from '../utils/notifications';
+import { checkExactAlarmStatus, resyncAllReminders, syncSignOutReminders, SIGNOUT_REMINDER_OPTIONS } from '../utils/notifications';
+import {
+  isAutoBackupSupported,
+  getAutoBackupConfig,
+  saveAutoBackupConfig,
+  subscribeAutoBackup,
+  pickBackupFolder,
+  runAutoBackup,
+  describeInterval,
+  AUTO_BACKUP_FILE_NAME
+} from '../utils/autoBackup';
+
+function Toggle({ checked, onChange, disabled }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${
+        checked ? 'bg-brand-500' : 'bg-gray-300 dark:bg-gray-700'
+      }`}
+    >
+      <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : 'translate-x-0.5'}`} />
+    </button>
+  );
+}
+
+// Splits a minute count into the largest whole unit for the interval editor.
+function splitInterval(minutes) {
+  if (minutes % 1440 === 0) return { value: minutes / 1440, unit: 'days' };
+  if (minutes % 60 === 0) return { value: minutes / 60, unit: 'hours' };
+  return { value: minutes, unit: 'minutes' };
+}
+const UNIT_MINUTES = { minutes: 1, hours: 60, days: 1440 };
 import ConfirmDialog from '../components/ConfirmDialog';
 
 export default function Settings() {
@@ -105,6 +140,66 @@ export default function Settings() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  // ---------- Sign-out rule (11:59 PM reset) ----------
+  const updateSignOutRule = (partial) => {
+    update(partial);
+    syncSignOutReminders();
+  };
+
+  const toggleSignOutReminder = (minutes) => {
+    const current = Array.isArray(settings.signOutReminders) ? settings.signOutReminders : [];
+    const next = current.includes(minutes) ? current.filter((m) => m !== minutes) : [...current, minutes].sort((a, b) => b - a);
+    updateSignOutRule({ signOutReminders: next });
+  };
+
+  // ---------- Auto backup ----------
+  const autoSupported = isAutoBackupSupported();
+  const [autoCfg, setAutoCfg] = useState(getAutoBackupConfig());
+  const [intervalDraft, setIntervalDraft] = useState(() => splitInterval(getAutoBackupConfig().intervalMinutes));
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [autoMessage, setAutoMessage] = useState('');
+
+  useEffect(() => subscribeAutoBackup(setAutoCfg), []);
+
+  const handlePickFolder = async () => {
+    setAutoMessage('');
+    try {
+      const cfg = await pickBackupFolder();
+      if (cfg) {
+        setAutoBusy(true);
+        const res = await runAutoBackup({ force: true });
+        setAutoMessage(res.ok ? 'Folder selected and first backup saved.' : `Folder selected, but the backup failed: ${res.error}`);
+      }
+    } catch (err) {
+      setAutoMessage(err?.message || 'Could not select that folder.');
+    } finally {
+      setAutoBusy(false);
+    }
+  };
+
+  const handleAutoToggle = async (enabled) => {
+    setAutoMessage('');
+    saveAutoBackupConfig({ enabled });
+    if (enabled && !getAutoBackupConfig().folderUri) {
+      await handlePickFolder();
+    }
+  };
+
+  const applyInterval = (draft) => {
+    const value = Math.max(Number(draft.value) || 0, 1);
+    const minutes = Math.max(value * UNIT_MINUTES[draft.unit], 5);
+    setIntervalDraft(splitInterval(minutes));
+    saveAutoBackupConfig({ intervalMinutes: minutes });
+  };
+
+  const handleBackupNowToFolder = async () => {
+    setAutoBusy(true);
+    setAutoMessage('');
+    const res = await runAutoBackup({ force: true });
+    setAutoMessage(res.ok ? 'Backup saved to your folder (previous backup replaced).' : res.error || 'Backup failed.');
+    setAutoBusy(false);
   };
 
   const handleImportClick = () => fileInputRef.current?.click();
@@ -213,9 +308,154 @@ export default function Settings() {
         </p>
       </div>
 
+      <div className="card p-6 space-y-5">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="font-semibold text-gray-800 dark:text-gray-100 flex items-center gap-2">
+              <AlarmClock className="w-4 h-4 text-orange-500" /> Sign-out Rule
+            </h3>
+            <p className="text-sm text-gray-400 mt-1">
+              If you're still signed in at the cut-off time, that day's hours reset to <strong>0</strong> &mdash; same as the department system.
+            </p>
+          </div>
+          <Toggle checked={settings.midnightResetEnabled !== false} onChange={(v) => updateSignOutRule({ midnightResetEnabled: v })} />
+        </div>
+
+        {settings.midnightResetEnabled !== false && (
+          <>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Sign out before</label>
+                <input
+                  type="time"
+                  value={settings.signOutCutoff || '23:59'}
+                  onChange={(e) => e.target.value && updateSignOutRule({ signOutCutoff: e.target.value })}
+                  className="input-field"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">What resets to 0</label>
+                <select value={settings.resetScope || 'day'} onChange={(e) => update({ resetScope: e.target.value })} className="input-field">
+                  <option value="day">Whole day's hours</option>
+                  <option value="session">Only that session</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-2">Remind me to sign out</label>
+              <div className="flex flex-wrap gap-2">
+                {SIGNOUT_REMINDER_OPTIONS.map((o) => {
+                  const on = (settings.signOutReminders || []).includes(o.minutes);
+                  return (
+                    <button
+                      key={o.minutes}
+                      type="button"
+                      onClick={() => toggleSignOutReminder(o.minutes)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                        on ? 'bg-brand-500 border-brand-500 text-white' : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      {o.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-gray-400 mt-2">
+                Phone notifications fire at these times while you're signed in, even if the app is closed. The Dashboard also shows a countdown.
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="card p-6 space-y-5">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="font-semibold text-gray-800 dark:text-gray-100 flex items-center gap-2">
+              <Save className="w-4 h-4 text-brand-500" /> Auto Backup
+            </h3>
+            <p className="text-sm text-gray-400 mt-1">
+              Automatically saves your data to a folder you choose. Each backup <strong>replaces the previous one</strong> (file: <code className="text-xs">{AUTO_BACKUP_FILE_NAME}</code>).
+            </p>
+          </div>
+          <Toggle checked={autoCfg.enabled} disabled={!autoSupported || autoBusy} onChange={handleAutoToggle} />
+        </div>
+
+        {!autoSupported ? (
+          <p className="text-sm text-gray-400 bg-gray-50 dark:bg-gray-800/60 px-3 py-2 rounded-xl">Auto backup works in the Android app only.</p>
+        ) : (
+          <>
+            <div>
+              <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Backup folder</label>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0 input-field truncate text-sm">{autoCfg.folderName || <span className="text-gray-400">No folder selected</span>}</div>
+                <button onClick={handlePickFolder} disabled={autoBusy} className="btn-secondary flex items-center gap-1.5 text-sm shrink-0 disabled:opacity-60">
+                  <FolderOpen className="w-4 h-4" /> {autoCfg.folderUri ? 'Change' : 'Choose'}
+                </button>
+              </div>
+              <p className="text-xs text-gray-400 mt-1.5">Tip: pick a folder like Documents or Download, or a Google Drive folder, so the backup survives uninstalling the app.</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Back up every</label>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  value={intervalDraft.value}
+                  onChange={(e) => setIntervalDraft({ ...intervalDraft, value: e.target.value })}
+                  onBlur={() => applyInterval(intervalDraft)}
+                  className="input-field w-24"
+                />
+                <select
+                  value={intervalDraft.unit}
+                  onChange={(e) => applyInterval({ ...intervalDraft, unit: e.target.value })}
+                  className="input-field flex-1"
+                >
+                  <option value="minutes">minutes</option>
+                  <option value="hours">hours</option>
+                  <option value="days">days</option>
+                </select>
+              </div>
+              <p className="text-xs text-gray-400 mt-1.5">Currently: {describeInterval(autoCfg.intervalMinutes)} (minimum 5 minutes).</p>
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Also back up when I leave the app</p>
+                <p className="text-xs text-gray-400">Saves your latest changes as soon as you switch away.</p>
+              </div>
+              <Toggle checked={autoCfg.backupOnExit} onChange={(v) => saveAutoBackupConfig({ backupOnExit: v })} />
+            </div>
+
+            <div className="text-sm rounded-xl px-3 py-2.5 bg-gray-50 dark:bg-gray-800/60 space-y-1">
+              <p className="flex items-center gap-1.5 text-gray-600 dark:text-gray-300">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                Last auto backup: {autoCfg.lastBackupAt ? new Date(autoCfg.lastBackupAt).toLocaleString() : 'never'}
+              </p>
+              {autoCfg.lastError && (
+                <p className="flex items-start gap-1.5 text-red-600 dark:text-red-400">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" /> {autoCfg.lastError}
+                </p>
+              )}
+            </div>
+
+            {autoMessage && <div className="text-sm text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950 px-3 py-2 rounded-xl">{autoMessage}</div>}
+
+            <button onClick={handleBackupNowToFolder} disabled={autoBusy || !autoCfg.folderUri} className="btn-secondary w-full flex items-center justify-center gap-2 text-sm disabled:opacity-60">
+              <Save className="w-4 h-4" /> {autoBusy ? 'Saving...' : 'Back Up to Folder Now'}
+            </button>
+            <p className="text-xs text-gray-400">
+              Android doesn't let apps like this run while fully closed, so the check happens whenever the app is open or you leave it. Your data only changes while the app is open, so the backup is always current.
+            </p>
+          </>
+        )}
+      </div>
+
       <div className="card p-6 space-y-4">
         <div>
-          <h3 className="font-semibold text-gray-800 dark:text-gray-100">Data & Backup</h3>
+          <h3 className="font-semibold text-gray-800 dark:text-gray-100">Manual Backup & Restore</h3>
           <p className="text-sm text-gray-400 mt-1">
             Everything is stored only on this phone. Back up regularly, especially before reinstalling the app or switching phones.
           </p>
@@ -245,7 +485,7 @@ export default function Settings() {
       {clearConfirm && (
         <ConfirmDialog
           title="Clear all data?"
-          message="This permanently deletes every session, exam, timetable entry, link, and setting stored on this phone. This cannot be undone — back up first if you're unsure."
+          message="This permanently deletes every session, exam, timetable entry, link, and setting stored on this phone, and turns auto backup off (your backup file in the folder is NOT touched). This cannot be undone — back up first if you're unsure."
           confirmLabel="Clear Everything"
           onConfirm={handleClearAll}
           onCancel={() => setClearConfirm(false)}

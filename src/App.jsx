@@ -12,6 +12,7 @@ import Links from './pages/Links';
 import Statistics from './pages/Statistics';
 import Settings from './pages/Settings';
 import { resyncAllReminders } from './utils/notifications';
+import { startAutoBackupScheduler } from './utils/autoBackup';
 
 // HashRouter is used (not BrowserRouter) because the app is bundled inside the
 // Android APK and served from a local file:// / capacitor:// origin with no
@@ -40,6 +41,10 @@ export default function App() {
       listenerHandle?.remove();
     };
   }, []);
+
+  // Auto-backup: runs on launch, every minute while open (if the chosen
+  // interval has passed), on resume, and when leaving the app.
+  useEffect(() => startAutoBackupScheduler(), []);
 
   return (
     <ThemeProvider>

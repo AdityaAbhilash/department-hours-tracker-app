@@ -1,16 +1,21 @@
 import { useState, useEffect } from 'react';
-import { formatClock, formatTime } from '../utils/formatters';
-import { LogOut } from 'lucide-react';
+import { formatClock, formatTime, formatDuration } from '../utils/formatters';
+import { LogOut, AlertTriangle } from 'lucide-react';
 
-export default function LiveTimer({ signInTime, onSignOut }) {
-  const [elapsedSeconds, setElapsedSeconds] = useState(() => Math.max(Math.floor((Date.now() - new Date(signInTime).getTime()) / 1000), 0));
+// cutoffAt (optional): the moment (11:59 PM) by which you must sign out or
+// the day's hours reset to 0. warnMinutes: how early to show the red warning.
+export default function LiveTimer({ signInTime, onSignOut, cutoffAt, warnMinutes = 60 }) {
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setElapsedSeconds(Math.max(Math.floor((Date.now() - new Date(signInTime).getTime()) / 1000), 0));
-    }, 1000);
+    const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
   }, [signInTime]);
+
+  const elapsedSeconds = Math.max(Math.floor((now - new Date(signInTime).getTime()) / 1000), 0);
+  const msLeft = cutoffAt ? new Date(cutoffAt).getTime() - now : null;
+  const minutesLeft = msLeft !== null ? Math.max(Math.floor(msLeft / 60000), 0) : null;
+  const isWarning = msLeft !== null && msLeft <= warnMinutes * 60000;
 
   return (
     <div className="card p-5 bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-gray-900 border-emerald-100 dark:border-emerald-900">
@@ -25,6 +30,20 @@ export default function LiveTimer({ signInTime, onSignOut }) {
           Sign Out
         </button>
       </div>
+
+      {cutoffAt && (
+        <div
+          className={`mt-4 flex items-start gap-2 text-sm px-3 py-2.5 rounded-xl ${
+            isWarning ? 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300' : 'bg-white/70 dark:bg-gray-800/60 text-gray-600 dark:text-gray-300'
+          }`}
+        >
+          <AlertTriangle className={`w-4 h-4 mt-0.5 shrink-0 ${isWarning ? 'text-red-500' : 'text-orange-500'}`} />
+          <span>
+            Sign out before <strong>{formatTime(cutoffAt)}</strong> &mdash; {formatDuration(minutesLeft)} left.
+            {isWarning && " If you don't, today's hours reset to 0."}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

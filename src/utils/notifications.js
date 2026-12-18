@@ -9,7 +9,7 @@
  * (e.g. `npm run dev`), where this native plugin isn't available.
  */
 import { Capacitor } from '@capacitor/core';
-import { getAllDeadlines, getAllCaptureItems } from '../store/db';
+import { getAllDeadlines, getAllCaptureItems, getActiveSession, getSettings, getCutoffForDate } from '../store/db';
 
 export const REMINDER_OPTIONS = [
   { minutes: 15, label: '15 minutes before' },
@@ -161,8 +161,84 @@ export async function cancelRemindersForDeadline(deadline) {
 // through schedule() is safe and idempotent (same id = overwrite, not
 // duplicate), so calling this on every app launch and every time the app
 // returns to the foreground re-arms anything that may have been lost.
+// ---------- Sign-out reminders (before the 11:59 PM reset) ----------
+export const SIGNOUT_REMINDER_OPTIONS = [
+  { minutes: 5, label: '5 min before' },
+  { minutes: 10, label: '10 min before' },
+  { minutes: 15, label: '15 min before' },
+  { minutes: 30, label: '30 min before' },
+  { minutes: 60, label: '1 hour before' },
+  { minutes: 120, label: '2 hours before' },
+  { minutes: 180, label: '3 hours before' }
+];
+
+function cutoffLabel(settings) {
+  const [h, m] = String(settings.signOutCutoff || '23:59').split(':').map(Number);
+  return new Date(2000, 0, 1, h || 0, m || 0).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+}
+
+function signOutNotifId(minutesBefore) {
+  return notifId('__signout_reminder__', minutesBefore);
+}
+
+export async function cancelSignOutReminders() {
+  if (!isNative()) return;
+  try {
+    const { LocalNotifications } = await import('@capacitor/local-notifications');
+    await LocalNotifications.cancel({
+      notifications: SIGNOUT_REMINDER_OPTIONS.map((o) => ({ id: signOutNotifId(o.minutes) }))
+    });
+  } catch (err) {
+    console.error('Failed to cancel sign-out reminders', err);
+  }
+}
+
+// Schedules "sign out now" notifications for the currently active session
+// (or cancels them all when you're not signed in). Safe to call any time —
+// on sign in, sign out, app launch, app resume, or after changing settings.
+export async function syncSignOutReminders() {
+  if (!isNative()) return;
+  await cancelSignOutReminders();
+
+  const settings = getSettings();
+  if (settings.midnightResetEnabled === false) return;
+  const active = getActiveSession();
+  if (!active) return;
+  const offsets = Array.isArray(settings.signOutReminders) ? settings.signOutReminders : [];
+  if (offsets.length === 0) return;
+
+  const granted = await ensureNotificationPermission();
+  if (!granted) return;
+
+  const cutoff = getCutoffForDate(active.date, settings);
+  const now = new Date();
+  const label = cutoffLabel(settings);
+  const notifications = offsets
+    .map((minutesBefore) => {
+      const fireAt = new Date(cutoff.getTime() - minutesBefore * 60000);
+      if (fireAt <= now) return null;
+      const left = minutesBefore >= 60 ? `${Math.round(minutesBefore / 60)} hour${minutesBefore >= 120 ? 's' : ''}` : `${minutesBefore} minutes`;
+      return {
+        id: signOutNotifId(minutesBefore),
+        title: `Sign out before ${label}!`,
+        body: `You're still signed in. ${left} left \u2014 if you don't sign out before ${label}, today's hours reset to 0.`,
+        schedule: { at: fireAt, allowWhileIdle: true }
+      };
+    })
+    .filter(Boolean);
+
+  if (notifications.length === 0) return;
+  try {
+    const { LocalNotifications } = await import('@capacitor/local-notifications');
+    await LocalNotifications.schedule({ notifications });
+  } catch (err) {
+    console.error('Failed to schedule sign-out reminders', err);
+  }
+}
+
 export async function resyncAllReminders() {
   if (!isNative()) return;
+  await syncSignOutReminders();
   try {
     const deadlines = getAllDeadlines().filter((d) => d.reminders?.length > 0);
     for (const d of deadlines) {

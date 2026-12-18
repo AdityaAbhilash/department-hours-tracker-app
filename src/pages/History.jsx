@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { ChevronLeft, ChevronRight, Plus, Pencil, Trash2, Sun } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Pencil, Trash2, Sun, AlertTriangle } from 'lucide-react';
 import { getHistoryForMonth } from '../store/computations';
-import { addSession, updateSession, deleteSession, addHoliday, removeHoliday } from '../store/db';
+import { addSession, updateSession, deleteSession, addHoliday, removeHoliday, clearCutoffResetForDate } from '../store/db';
+import { syncSignOutReminders } from '../utils/notifications';
 import { formatDate, formatTime, formatDuration, formatMonthLabel } from '../utils/formatters';
 import SessionFormModal from '../components/SessionFormModal';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -44,9 +45,14 @@ export default function History() {
   };
 
   const handleSave = (payload) => {
-    if (editingSession) updateSession(editingSession.id, payload);
-    else addSession(payload);
+    if (editingSession) {
+      // Editing an entry that was zeroed by the 11:59 PM rule = deliberate
+      // manual override, so lift the reset for that day first.
+      if (editingSession.autoReset || editingSession.voided) clearCutoffResetForDate(editingSession.date);
+      updateSession(editingSession.id, payload);
+    } else addSession(payload);
     setModalOpen(false);
+    syncSignOutReminders();
     load();
   };
 
@@ -62,7 +68,10 @@ export default function History() {
   };
 
   const handleDelete = () => {
+    // Deleting the entry you forgot to sign out of restores the rest of that day.
+    if (deleteTarget.autoReset) clearCutoffResetForDate(deleteTarget.date);
     deleteSession(deleteTarget.id);
+    syncSignOutReminders();
     setDeleteTarget(null);
     load();
   };
@@ -105,6 +114,11 @@ export default function History() {
                   <p className="font-medium text-sm flex items-center gap-1.5">
                     {formatDate(day.date)}
                     {day.isHoliday && <Sun className="w-3.5 h-3.5 text-orange-500" />}
+                    {day.sessions.some((s) => s.autoReset) && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950 px-1.5 py-0.5 rounded-full">
+                        <AlertTriangle className="w-3 h-3" /> Reset to 0
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-gray-400 mt-0.5">
                     {day.isHoliday && !day.firstEntry
@@ -142,6 +156,10 @@ export default function History() {
                           </span>
                         )}
                         <span className="text-gray-400 ml-2">{formatDuration(s.durationMinutes)}</span>
+                        {s.autoReset && (
+                          <p className="text-xs text-red-500">Not signed out before cut-off &mdash; reset to 0. Edit or delete this entry to override.</p>
+                        )}
+                        {s.voided && !s.autoReset && <p className="text-xs text-red-500">Voided (day reset to 0)</p>}
                         {s.notes && <p className="text-xs text-gray-400 truncate">{s.notes}</p>}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">

@@ -208,6 +208,20 @@ export function getMonthData(offset = 0, now = new Date()) {
   const remainingMinutes = Math.max(targetHours * 60 - totalMinutes, 0);
   const requiredDailyMinutes = isCurrentMonth ? calculateRequiredDailyMinutes(totalMinutes, targetHours, remainingWorkingDays) : 0;
 
+  // completed / on-track / behind for the current month; past months are
+  // either completed or missed; future months are just 'upcoming'.
+  let status = 'on-track';
+  if (targetHours > 0 && totalMinutes >= targetHours * 60) {
+    status = 'completed';
+  } else if (offset < 0) {
+    status = 'missed';
+  } else if (offset > 0) {
+    status = 'upcoming';
+  } else if (remainingWorkingDays > 0) {
+    const flatAveragePace = workingDays > 0 ? (targetHours * 60) / workingDays : 0;
+    status = requiredDailyMinutes > flatAveragePace * 1.15 ? 'behind' : 'on-track';
+  }
+
   return {
     monthStart,
     monthEnd,
@@ -222,8 +236,45 @@ export function getMonthData(offset = 0, now = new Date()) {
     rawPercentage,
     remainingMinutes,
     remainingDays: remainingWorkingDays,
-    requiredDailyMinutes
+    requiredDailyMinutes,
+    status
   };
+}
+
+// Total hours for every month, oldest → newest, ending with the current
+// month. Starts at the first month that has any session (at least 6 months
+// shown, at most `maxMonths`). Each entry carries its `offset` so the UI can
+// jump straight to that month's week-by-week view.
+export function getMonthlyTotals(maxMonths = 12, now = new Date()) {
+  const sessions = getAllSessions();
+  let monthsBack = 5;
+  if (sessions.length > 0) {
+    const earliest = sessions.reduce((min, s) => {
+      const key = String(s.date).slice(0, 10);
+      return key < min ? key : min;
+    }, String(sessions[0].date).slice(0, 10));
+    const [y, m] = earliest.split('-').map(Number);
+    const diff = (now.getFullYear() - y) * 12 + (now.getMonth() - (m - 1));
+    monthsBack = Math.max(monthsBack, diff);
+  }
+  monthsBack = Math.min(monthsBack, maxMonths - 1);
+
+  const months = [];
+  for (let offset = -monthsBack; offset <= 0; offset++) {
+    const md = getMonthData(offset, now);
+    const start = md.monthStart;
+    months.push({
+      offset,
+      label: start.toLocaleDateString('en-US', { month: 'short' }),
+      fullLabel: start.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+      hours: Math.round((md.totalMinutes / 60) * 100) / 100,
+      minutes: md.totalMinutes,
+      targetHours: md.targetHours,
+      percentage: md.percentage,
+      status: md.status
+    });
+  }
+  return months;
 }
 
 export function getInsights(now = new Date()) {
