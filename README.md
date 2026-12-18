@@ -47,6 +47,31 @@ Important**, which pins it so it shows at the top of every semester tab.
 
 ---
 
+## Newer Features
+
+### Auto Backup (Settings → Auto Backup)
+Pick a folder once (Android's folder picker) and choose an interval (minutes,
+hours or days). The app writes `department-hours-autobackup.json` into that
+folder, **replacing the previous backup each time**. It also backs up when you
+leave the app (can be turned off). Manual **Backup Data / Restore Backup** still
+work as before. Folder access uses a small native plugin in `native-android/`,
+which the GitHub Actions build copies into the Android project automatically.
+
+### 11:59 PM Sign-out Rule (Settings → Sign-out Rule)
+If you're still signed in at the cut-off (default 11:59 PM), that day's hours
+reset to 0 — whole day by default, or only that session if you choose. You get
+phone notifications before the cut-off (default 1 hour and 15 minutes before),
+and the Dashboard shows a countdown. Editing or deleting the reset entry in
+History overrides the reset.
+
+### Month switching on the Dashboard
+- **Monthly Status** has ‹ › arrows to see any month's total vs target.
+- **Hours by Week** has ‹ › arrows to change month, and a **By week / By month**
+  toggle — "By month" shows the total hours of every month (tap a bar to open
+  that month's weeks).
+
+---
+
 ## Part A — Getting the Code onto Your Computer
 
 1. Unzip `department-hours-tracker-app.zip` somewhere on your computer.

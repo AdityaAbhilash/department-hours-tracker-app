@@ -61,6 +61,17 @@ jobs:
       - name: Sync Capacitor
         run: npx cap sync android
 
+      - name: Install custom native code (auto-backup folder plugin)
+        # `cap add android` generates a plain MainActivity. Our version also
+        # registers BackupFolderPlugin, which lets auto-backup write into a
+        # folder the user picks. Both files live in /native-android.
+        run: |
+          DEST="android/app/src/main/java/com/department/hourstracker"
+          mkdir -p "$DEST"
+          cp native-android/MainActivity.java "$DEST/MainActivity.java"
+          cp native-android/BackupFolderPlugin.java "$DEST/BackupFolderPlugin.java"
+          ls -la "$DEST"
+
       - name: Add exact-alarm permission for reliable reminders
         # Without this, Android 12+ silently downgrades every scheduled
         # notification to "inexact" \u2014 batched into occasional maintenance

@@ -14,14 +14,29 @@ const KEYS = {
   LINKS: 'dht_links',
   DEADLINES: 'dht_deadlines',
   CAPTURE: 'dht_capture',
-  HOLIDAYS: 'dht_holidays'
+  HOLIDAYS: 'dht_holidays',
+  // Auto-backup config (folder, interval, last run). Kept OUT of
+  // exportAllData on purpose: a folder permission granted on one phone means
+  // nothing on another, so it must never be restored from a backup file. It
+  // IS wiped by Clear All Data, so a freshly cleared (empty) app can never
+  // silently overwrite your good backup file with nothing.
+  AUTOBACKUP: 'dht_autobackup'
 };
 
 const DEFAULT_SETTINGS = {
   name: 'Student',
   studentId: '',
   department: '',
-  theme: 'light'
+  theme: 'light',
+  // Department rule: if you are still signed in at the cut-off time (11:59 PM)
+  // the day's hours are reset to 0.
+  midnightResetEnabled: true,
+  signOutCutoff: '23:59',
+  // 'day'     = every session of that date becomes 0 (department rule)
+  // 'session' = only the session you forgot to close becomes 0
+  resetScope: 'day',
+  // Minutes before the cut-off at which a "sign out now" notification fires.
+  signOutReminders: [60, 15]
 };
 
 // Seeded from the user's uploaded timetable PDF (M.Tech ESE, IISc — Aug-Dec 2026).
@@ -78,9 +93,69 @@ export function saveSettings(partial) {
   return updated;
 }
 
+// ---------- Sign-out cut-off (11:59 PM reset rule) ----------
+// The cut-off moment for a given 'YYYY-MM-DD' date, in local time.
+export function getCutoffForDate(dateKey, settings = getSettings()) {
+  const [h, m] = String(settings.signOutCutoff || '23:59').split(':').map(Number);
+  const [y, mo, d] = String(dateKey).slice(0, 10).split('-').map(Number);
+  return new Date(y, mo - 1, d, h || 0, m || 0, 0, 0);
+}
+
+// Any session still open (signed in, never signed out) once its day's
+// cut-off has passed is closed at the cut-off with 0 minutes and flagged
+// `autoReset`. With resetScope 'day', every other session of that same date
+// is flagged `voided` too, so the whole day counts as 0 — exactly how the
+// department system behaves. This runs on every read (same self-cleaning
+// pattern as Deadlines), so it applies even if the app was closed at 11:59.
+function enforceSignOutCutoff(sessions) {
+  const settings = getSettings();
+  if (settings.midnightResetEnabled === false) return sessions;
+  const now = new Date();
+  const resetDates = new Set();
+  let changed = false;
+
+  sessions.forEach((s) => {
+    if (s.isHoliday || !s.signInTime || s.signOutTime) return;
+    const cutoff = getCutoffForDate(s.date, settings);
+    if (now >= cutoff) {
+      s.signOutTime = cutoff.toISOString();
+      s.durationMinutes = 0;
+      s.autoReset = true;
+      s.autoResetAt = now.toISOString();
+      resetDates.add(String(s.date).slice(0, 10));
+      changed = true;
+    }
+  });
+
+  if (settings.resetScope !== 'session' && resetDates.size > 0) {
+    sessions.forEach((s) => {
+      if (s.isHoliday || s.autoReset || s.voided) return;
+      if (resetDates.has(String(s.date).slice(0, 10))) {
+        s.voided = true;
+        changed = true;
+      }
+    });
+  }
+
+  if (changed) write(KEYS.SESSIONS, sessions);
+  return sessions;
+}
+
+// Undo the reset flags for a date — used when you manually edit/delete the
+// auto-reset entry in History (i.e. you're deliberately overriding it).
+export function clearCutoffResetForDate(dateKey) {
+  const key = String(dateKey).slice(0, 10);
+  const sessions = read(KEYS.SESSIONS, []).map((s) => {
+    if (String(s.date).slice(0, 10) !== key) return s;
+    const { autoReset, autoResetAt, voided, ...rest } = s;
+    return rest;
+  });
+  write(KEYS.SESSIONS, sessions);
+}
+
 // ---------- Sessions (includes holiday entries, flagged with isHoliday) ----------
 export function getAllSessions() {
-  return read(KEYS.SESSIONS, []);
+  return enforceSignOutCutoff(read(KEYS.SESSIONS, []));
 }
 
 export function saveAllSessions(sessions) {
